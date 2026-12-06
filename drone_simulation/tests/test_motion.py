@@ -1,11 +1,54 @@
-"""Constant-velocity target motion."""
+"""Constant-velocity and coordinated-turn target motion."""
+
+import dataclasses
 
 import numpy as np
 import pytest
 
-from config import TargetConfig, TimeConfig
+from config import DEFAULT_CONFIG, TargetConfig, TimeConfig
 from models.state import TargetState, cv_transition_matrix
-from simulation.target_motion import simulate_constant_velocity, simulate_target
+from simulation.target_motion import simulate_constant_velocity, simulate_coordinated_turn, simulate_target
+
+
+def test_turn_preserves_speed_and_vertical_rate():
+    truth = simulate_coordinated_turn([3000.0, 3900.0, 600.0], [-25.0, -15.0, 1.5], 60.0, 0.1, 4.0)
+    speeds = np.linalg.norm(truth.velocities, axis=1)
+    np.testing.assert_allclose(speeds, np.linalg.norm([-25.0, -15.0, 1.5]), atol=1e-12)
+    z_expected = 600.0 + 1.5 * truth.times  # vertical rate is untouched by the turn
+    np.testing.assert_allclose(truth.positions[:, 2], z_expected, atol=1e-9)
+
+
+def test_turn_radius_is_speed_over_rate_and_closes_the_loop():
+    """Horizontal projection is a circle of radius v/omega; 360 deg returns to start."""
+    speed, rate = 50.0, 4.0  # full circle in 90 s
+    truth = simulate_coordinated_turn([0.0, 0.0, 0.0], [speed, 0.0, 0.0], 90.0, 0.05, rate)
+    radius = speed / np.radians(rate)
+    centre = truth.positions[0, :2] + np.array([0.0, radius])  # left of the Eastward velocity
+    d = np.linalg.norm(truth.positions[:, :2] - centre, axis=1)
+    np.testing.assert_allclose(d.mean(), radius, rtol=0.01)
+    d0 = np.linalg.norm(truth.positions[:, :2] - truth.positions[0, :2], axis=1)
+    k = int(np.argmin(np.where(truth.times > 10, d0, np.inf)))
+    assert truth.times[k] == pytest.approx(360.0 / rate, abs=0.5)
+    assert d0[k] < 5.0
+
+
+def test_positive_rate_turns_left():
+    """Right-hand rotation about Up: East velocity gains a North component."""
+    truth = simulate_coordinated_turn([0.0, 0.0, 0.0], [50.0, 0.0, 0.0], 5.0, 0.1, 4.0)
+    v5 = truth.velocities[-1]
+    assert v5[0] < 50.0 and v5[1] > 0.0
+
+
+def test_zero_turn_rate_dispatches_to_cv_model():
+    tgt = dataclasses.replace(DEFAULT_CONFIG.target, turn_rate_deg_s=0.0)
+    a = simulate_target(tgt, DEFAULT_CONFIG.time)
+    b = simulate_constant_velocity(tgt.initial_position_m, tgt.velocity_mps, DEFAULT_CONFIG.time.duration_s, DEFAULT_CONFIG.time.dt_s)
+    np.testing.assert_array_equal(a.states, b.states)
+
+
+def test_non_finite_turn_rate_rejected():
+    with pytest.raises(ValueError):
+        simulate_coordinated_turn([0.0, 0.0, 0.0], [50.0, 0.0, 0.0], 10.0, 0.1, float("nan"))
 
 
 def test_constant_velocity_matches_analytic():

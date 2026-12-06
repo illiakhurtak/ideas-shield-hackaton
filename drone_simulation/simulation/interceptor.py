@@ -44,7 +44,9 @@ Assumptions and limitations
   every step (ideal data link). Radar noise and the KF track are not yet
   in the loop, so reported miss distances are best-case.
 * Constant speed, point mass, no gravity, drag or thrust transients.
-  The target is the exact ``p0 + v t`` ground truth.
+  With ``target_trajectory=None`` the target is the exact ``p0 + v t``
+  ground truth; with a trajectory the true manoeuvring state is read at
+  every guidance step.
 * Single target, no sensor latency, no clutter or decoys.
 """
 
@@ -183,13 +185,21 @@ def simulate_intercept(
     target_initial_position: ArrayLike,
     target_velocity: ArrayLike,
     config: InterceptorConfig,
+    target_trajectory: Trajectory | None = None,
 ) -> InterceptorResult:
-    """Fly a pure-PN engagement against the constant-velocity target.
+    """Fly a pure-PN engagement against the target.
 
     Args:
         target_initial_position: Target ENU position at ``t0`` ``(3,)`` [m].
-        target_velocity: Constant target ENU velocity ``(3,)`` [m/s].
+        target_velocity: Target ENU velocity ``(3,)`` [m/s] at ``t0``; used
+            for the initial lead solution and, when ``target_trajectory``
+            is ``None``, as the constant velocity throughout the flight.
         config: Interceptor parameters.
+        target_trajectory: Optional true target motion. When given, the
+            guidance reads the target state from it at every step, so a
+            manoeuvring (e.g. turning) target is fought with its actual
+            position and velocity; ``target_velocity`` then only seeds the
+            initial lead heading. Times are on the trajectory's own clock.
 
     Returns:
         The full flight history and the engagement outcome.
@@ -215,8 +225,12 @@ def simulate_intercept(
     if config.heading_offset_axis not in ("lateral", "vertical"):
         raise ValueError(f"unknown heading_offset_axis {config.heading_offset_axis!r}")
 
-    p_t0 = np.asarray(target_initial_position, float) + np.asarray(target_velocity, float) * config.launch_delay_s
-    v_target = np.asarray(target_velocity, float)
+    if target_trajectory is not None:
+        tgt0 = target_trajectory.interpolate(float(config.launch_delay_s))
+        p_t0, v_target = tgt0[:3].copy(), tgt0[3:].copy()
+    else:
+        p_t0 = np.asarray(target_initial_position, float) + np.asarray(target_velocity, float) * config.launch_delay_s
+        v_target = np.asarray(target_velocity, float)
     launch = np.asarray(config.launch_position_m, float)
 
     n_steps = int(np.floor(config.max_flight_time_s / config.guidance_dt_s + 1e-9))
@@ -235,6 +249,11 @@ def simulate_intercept(
     n_kept = n_steps + 1
     p_target = p_t0.copy()
     for k in range(n_steps + 1):
+        if target_trajectory is not None:
+            tgt = target_trajectory.interpolate(float(times[k]))
+            p_target, v_t = tgt[:3], tgt[3:]
+        else:
+            v_t = v_target
         r_vec = p_target - states[k, :3]
         rng = float(np.linalg.norm(r_vec))
         ranges[k] = rng
@@ -249,7 +268,7 @@ def simulate_intercept(
         if k == n_steps:
             break  # no integration step follows the last sample
 
-        omega = np.cross(r_vec, v_target - states[k, 3:]) / (rng * rng)
+        omega = np.cross(r_vec, v_t - states[k, 3:]) / (rng * rng)
         a_cmd = config.nav_constant * np.cross(omega, states[k, 3:])
         norm_a = float(np.linalg.norm(a_cmd))
         lateral[k] = min(norm_a, config.max_lateral_accel_mps2)
@@ -260,7 +279,8 @@ def simulate_intercept(
         v_next = config.speed_mps * v_next / np.linalg.norm(v_next)
         states[k + 1, :3] = states[k, :3] + 0.5 * (states[k, 3:] + v_next) * config.guidance_dt_s
         states[k + 1, 3:] = v_next
-        p_target = p_target + v_target * config.guidance_dt_s
+        if target_trajectory is None:
+            p_target = p_target + v_target * config.guidance_dt_s
 
     return InterceptorResult(
         config=config,

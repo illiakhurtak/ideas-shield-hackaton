@@ -11,7 +11,7 @@ from estimation.kalman_filter import KalmanFilter, RadarTracker, cwna_process_no
 from geometry.coordinates import radar_to_cartesian
 from models.radar_measurement import observations_to_arrays
 from simulation.radar_simulator import RadarSimulator
-from simulation.target_motion import simulate_constant_velocity
+from simulation.target_motion import simulate_coordinated_turn, simulate_constant_velocity
 
 NOISE = MeasurementErrorConfig(range_m=5.0, azimuth_deg=0.3, elevation_deg=0.3, radial_velocity_mps=0.5)
 
@@ -51,6 +51,19 @@ def _scenario(mode, seed=1, radar_cfg=None):
     tracker = RadarTracker(KalmanConfig(mode=mode), radar_cfg.position_m, radar_cfg.noise)
     track = tracker.run(obs)
     return truth, obs, track, compute_estimation_errors(track, truth)
+
+
+def test_cv_filter_lags_on_turning_target():
+    """A constant-velocity filter lags a 4 deg/s turn by an order of magnitude."""
+    truth = simulate_coordinated_turn([3000.0, 3900.0, 600.0], [-25.0, -15.0, 1.5], 120.0, 0.1, 4.0)
+    radar_cfg = RadarConfig(noise=NOISE, detection_probability=0.9)
+    obs = RadarSimulator(radar_cfg, np.random.default_rng(1)).simulate(truth)
+    track = RadarTracker(KalmanConfig(mode="ekf"), radar_cfg.position_m, radar_cfg.noise).run(obs)
+    err_turn = compute_estimation_errors(track, truth)
+    _, _, _, err_straight = _scenario("ekf")
+    rmse_turn = err_turn.rmse(after_s=10.0)[0]
+    rmse_straight = err_straight.rmse(after_s=10.0)[0]
+    assert rmse_turn > 3.0 * rmse_straight  # measured: ~73 m vs ~7.5 m
 
 
 @pytest.mark.parametrize("mode", ["converted", "ekf"])

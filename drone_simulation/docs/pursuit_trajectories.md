@@ -23,7 +23,11 @@ $$
 $$
 
 No process noise: the ground truth is a perfect straight line, which makes
-the intercept geometry analytic.
+the intercept geometry analytic. Optionally (`turn_rate_deg_s` in
+`TargetConfig`) the horizontal velocity rotates at a constant rate each
+step — a coordinated turn on a circle of radius `speed / turn_rate` —
+while speed and vertical rate stay constant. Guidance then reads the true
+turning state from the trajectory at every step.
 
 *Implemented in `simulation/target_motion.py`.*
 

@@ -7,6 +7,7 @@ import pytest
 
 from config import CHASE_CONFIG, CHASE_START_SITES, DEFAULT_CONFIG, InterceptorConfig
 from simulation.interceptor import InterceptorResult, lead_intercept_time, simulate_intercept
+from simulation.target_motion import simulate_target
 
 DEFAULT_TARGET_POS = DEFAULT_CONFIG.target.initial_position_m
 DEFAULT_TARGET_VEL = DEFAULT_CONFIG.target.velocity_mps
@@ -237,6 +238,27 @@ def test_chase_pipeline_runs_end_to_end():
     result = main.run(CHASE_CONFIG)
     assert result.interceptor is not None
     assert result.interceptor.intercept
+
+
+def test_intercept_turning_target():
+    """Guidance reading the true state each step still hits a turning target."""
+    truth = simulate_target(dataclasses.replace(DEFAULT_CONFIG.target, turn_rate_deg_s=4.0), DEFAULT_CONFIG.time)
+    cfg = InterceptorConfig(capture_radius_m=2.0)
+    res = simulate_intercept(DEFAULT_TARGET_POS, DEFAULT_TARGET_VEL, cfg, target_trajectory=truth)
+    assert res.intercept
+    assert res.miss_distance_m <= cfg.capture_radius_m
+    assert res.peak_lateral_accel_mps2 > 0.1  # the straight-line lead no longer suffices
+
+
+def test_trajectory_guidance_matches_analytic_on_straight_target():
+    """Feeding a straight truth via the trajectory reproduces the analytic flight."""
+    truth = simulate_target(DEFAULT_CONFIG.target, DEFAULT_CONFIG.time)
+    cfg = InterceptorConfig()
+    via_traj = simulate_intercept(DEFAULT_TARGET_POS, DEFAULT_TARGET_VEL, cfg, target_trajectory=truth)
+    analytic = simulate_intercept(DEFAULT_TARGET_POS, DEFAULT_TARGET_VEL, cfg)
+    assert via_traj.intercept and analytic.intercept
+    assert abs(via_traj.miss_distance_m - analytic.miss_distance_m) < 0.1
+    assert via_traj.intercept_time == pytest.approx(analytic.intercept_time, abs=0.05)
 
 
 def test_chase_start_sites_all_hit_from_ground():

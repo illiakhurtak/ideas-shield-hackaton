@@ -45,16 +45,26 @@ class TimeConfig:
 
 @dataclass(frozen=True)
 class TargetConfig:
-    """Ground-truth target (constant-velocity straight line).
+    """Ground-truth target (constant velocity or coordinated turn).
 
     Attributes:
         initial_position_m: Target position at t = 0, ENU [m].
-        velocity_mps: Constant velocity vector, ENU [m/s].
+        velocity_mps: Constant ENU velocity vector [m/s]; its magnitude is
+            the flight speed, maintained by the turn model below.
+        turn_rate_deg_s: Constant horizontal turn rate [deg/s]. ``0`` (the
+            default) flies the exact straight line ``p0 + v t``. Non-zero
+            values rotate the horizontal velocity by ``turn_rate * dt``
+            every step (right-hand rule about the Up axis: positive =
+            left turn as seen from above), producing a circular arc of
+            radius ``speed / turn_rate`` at constant speed and altitude
+            rate. This is the classic hard case for a constant-velocity
+            tracking filter.
     """
 
     # |p0| ~= 4957 m from the radar at the origin.
     initial_position_m: Vector3 = (3000.0, 3900.0, 600.0)
     velocity_mps: Vector3 = (-25.0, -15.0, 1.5)
+    turn_rate_deg_s: float = 0.0
 
 
 @dataclass(frozen=True)

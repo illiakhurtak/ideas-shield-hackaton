@@ -72,7 +72,10 @@ def run(config: SimulationConfig = DEFAULT_CONFIG) -> SimulationResult:
     interceptor = None
     if config.interceptor.enabled:
         interceptor = simulate_intercept(
-            config.target.initial_position_m, config.target.velocity_mps, config.interceptor
+            config.target.initial_position_m,
+            config.target.velocity_mps,
+            config.interceptor,
+            target_trajectory=truth,
         )
 
     return SimulationResult(config, truth, observations, arrays, detection_positions, track, errors, interceptor)

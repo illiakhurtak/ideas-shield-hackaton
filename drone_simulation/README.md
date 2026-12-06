@@ -49,17 +49,17 @@ result = run(DEFAULT_CONFIG)          # truth, observations, track, errors, inte
 
 ```bash
 cd drone_simulation
-python -m pytest            # 102 tests, under 3 s
+python -m pytest            # 110 tests, under 3 s
 ```
 
 | Test file | Covers |
 |---|---|
 | `test_coordinates.py` | Cartesian → radar and radar → Cartesian (known values and round trips), radial-velocity sign, angle wrapping, analytic vs numeric Jacobians |
 | `test_ellipse.py` | Horizontal, vertical and arbitrarily rotated ellipses: planarity, ellipse equation, axis directions, arc endpoints, input validation |
-| `test_motion.py` | Constant-velocity propagation against the analytic `p0 + v·t`, transition matrix, interpolation |
+| `test_motion.py` | Constant-velocity propagation against the analytic `p0 + v·t`, transition matrix, interpolation; coordinated-turn geometry: speed and vertical-rate preservation, circle radius `v/ω`, loop closure, turn direction, zero-rate equivalence, validation |
 | `test_radar.py` | Noise standard deviation and bias recovered statistically, detection probability, max-range gating, scan timing, seed determinism, angle ranges |
 | `test_kalman.py` | Predict and update mechanics, convergence on noise-free data, accuracy against raw detections (both filter modes), Monte-Carlo NEES consistency, coasting through missed scans, azimuth wrap through North |
-| `test_interceptor.py` | Analytic lead-intercept time, straight collision course (zero PN command), boresight launch pulling the lead, heading-offset pursuit arcs (lateral/vertical, sign mirror), tail-chase scenario (astern start, aligned final approach), speed preservation, perpendicular commands, acceleration saturation, timeout and perigee termination, launch delay, determinism, invalid configs, pipeline toggles |
+| `test_interceptor.py` | Analytic lead-intercept time, straight collision course (zero PN command), boresight launch pulling the lead, heading-offset pursuit arcs (lateral/vertical, sign mirror), tail-chase scenario (astern start, aligned final approach), turning-target intercept, trajectory-vs-analytic guidance equivalence, speed preservation, perpendicular commands, acceleration saturation, timeout and perigee termination, launch delay, determinism, invalid configs, pipeline toggles |
 | `test_pursuit.py` | Nose-camera view angle: dead-ahead on a collision course, offset-induced off-axis start decaying onto the course, series ends when the target passes behind |
 
 ## Conventions
@@ -100,7 +100,7 @@ closure rate keeps the target in view for a long, slow chase.
 |---|---|
 | `seed` | `42`. The same seed reproduces the run exactly; `None` gives a random run |
 | `time` | `duration_s=120`, `dt_s=0.1` |
-| `target` | `initial_position_m=(3000, 3900, 600)` (about 4957 m range), `velocity_mps=(-25, -15, 1.5)` |
+| `target` | `initial_position_m=(3000, 3900, 600)` (about 4957 m range), `velocity_mps=(-25, -15, 1.5)`, `turn_rate_deg_s=0` (non-zero = coordinated turn, circle radius `speed/rate`) |
 | `radar` | `position_m=(0,0,0)`, `update_rate_hz=2`, `max_range_m=10000`, `detection_probability=0.9` |
 | `radar.noise` | 1σ precision: range 5 m, az 0.3°, el 0.3°, ṙ 0.5 m/s |
 | `radar.bias` | Systematic accuracy offsets, all 0 by default |
@@ -146,7 +146,11 @@ heading-offset arcs, chase geometry, view angle) lives in
 [`docs/pursuit_trajectories.md`](docs/pursuit_trajectories.md).
 
 **Target.** A discrete constant-velocity model `x[k+1] = F(dt)·x[k]` with no
-process noise, which gives an exact straight line.
+process noise, which gives an exact straight line. Setting
+`turn_rate_deg_s` > 0 instead rotates the horizontal velocity by the turn
+rate every step (coordinated turn): constant speed and vertical rate on a
+circle of radius `speed / turn_rate` — the classic hard case that makes
+the constant-velocity filter lag.
 
 **Radar.** A stationary radar scans at `t0 + k/f`. Ground truth at each scan
 time is interpolated from the trajectory, which is exact for constant-velocity
