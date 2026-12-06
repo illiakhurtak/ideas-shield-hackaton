@@ -6,7 +6,9 @@ import numpy as np
 import pytest
 
 from config import CHASE_CONFIG, CHASE_START_SITES, DEFAULT_CONFIG, InterceptorConfig
+from estimation.kalman_filter import RadarTracker
 from simulation.interceptor import InterceptorResult, lead_intercept_time, simulate_intercept
+from simulation.radar_simulator import RadarSimulator
 from simulation.target_motion import simulate_target
 
 DEFAULT_TARGET_POS = DEFAULT_CONFIG.target.initial_position_m
@@ -278,6 +280,63 @@ def test_transit_pipeline_hits_manoeuvring_target():
     result = main.run(cfg)
     assert result.interceptor is not None
     assert result.interceptor.intercept
+
+
+def _default_track():
+    """KF track of the default straight scenario (same seed as the pipeline)."""
+    truth = simulate_target(DEFAULT_CONFIG.target, DEFAULT_CONFIG.time)
+    rng = np.random.default_rng(DEFAULT_CONFIG.seed)
+    obs = RadarSimulator(DEFAULT_CONFIG.radar, rng).simulate(truth)
+    track = RadarTracker(DEFAULT_CONFIG.kalman, DEFAULT_CONFIG.radar.position_m, DEFAULT_CONFIG.radar.noise).run(obs)
+    return truth, track
+
+
+def test_track_state_prediction_is_causal():
+    """Between scans the guidance predicts forward; it never sees the future."""
+    from simulation.interceptor import _track_state_at
+
+    _, track = _default_track()
+    cue_p, cue_v = np.zeros(3), np.array([30.0, 0.0, 0.0])
+    t_mid = float(track.times[5]) + 0.25  # between scan 5 and scan 6
+    p, v = _track_state_at(track, t_mid, cue_p, cue_v)
+    np.testing.assert_allclose(p, track.states[5][:3] + track.states[5][3:] * (t_mid - track.times[5]), atol=1e-9)
+    np.testing.assert_allclose(v, track.states[5][3:])
+    p_before, _ = _track_state_at(track, float(track.times[0]) - 1.0, cue_p, cue_v)  # pre-detection: cue only
+    np.testing.assert_allclose(p_before, cue_v * (float(track.times[0]) - 1.0))
+
+
+def test_track_guided_intercept_straight_target():
+    """Radar+KF guidance degrades the miss from sub-metre to metres but stays inside capture."""
+    truth, track = _default_track()
+    res_truth = simulate_intercept(DEFAULT_TARGET_POS, DEFAULT_TARGET_VEL, InterceptorConfig(), target_trajectory=truth)
+    res_track = simulate_intercept(
+        DEFAULT_TARGET_POS, DEFAULT_TARGET_VEL, InterceptorConfig(), target_trajectory=truth, target_track=track
+    )
+    assert res_truth.intercept and res_track.intercept
+    assert res_track.miss_distance_m > res_truth.miss_distance_m  # sensor noise costs accuracy
+    assert 1.0 < res_track.miss_distance_m < 25.0                 # measured ~8.3 m
+
+
+def test_track_guidance_fails_manoeuvring_target_at_default_capture():
+    """The headline result: track-guided intercept of a turning target misses the 25 m capture."""
+    turning = dataclasses.replace(DEFAULT_CONFIG.target,
+        turn_segments=((6.0, 0.0), (12.0, 4.0), (8.0, 0.0), (10.0, -3.0), (84.0, 0.0)))
+    truth = simulate_target(turning, DEFAULT_CONFIG.time)
+    rng = np.random.default_rng(DEFAULT_CONFIG.seed)
+    obs = RadarSimulator(DEFAULT_CONFIG.radar, rng).simulate(truth)
+    track = RadarTracker(DEFAULT_CONFIG.kalman, DEFAULT_CONFIG.radar.position_m, DEFAULT_CONFIG.radar.noise).run(obs)
+    res_track = simulate_intercept(
+        DEFAULT_TARGET_POS, DEFAULT_TARGET_VEL, InterceptorConfig(), target_trajectory=truth, target_track=track
+    )
+    assert res_track.miss_distance_m > 25.0   # measured ~34.8 m: filter lag during the turn
+
+def test_pipeline_rejects_unknown_guidance_source():
+    import main
+
+    bad = dataclasses.replace(DEFAULT_CONFIG,
+        interceptor=dataclasses.replace(DEFAULT_CONFIG.interceptor, guidance_source="magic"))
+    with pytest.raises(ValueError):
+        main.run(bad)
 
 
 def test_chase_start_sites_all_hit_from_ground():

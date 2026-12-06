@@ -196,6 +196,14 @@ class InterceptorConfig:
             (horizontal, perpendicular to the line of sight) or
             ``"vertical"`` (loft in the vertical plane containing the
             line of sight).
+        guidance_source: What the guidance consumes each step: ``"truth"``
+            (default) reads the exact ground-truth target state - best
+            case, isolates the guidance law. ``"track"`` reads the radar +
+            Kalman-filter track instead: causal scan-rate states predicted
+            forward between updates, so real sensor noise and filter lag
+            reach the miss distance. Only the pipeline (``main.run``)
+            honours this; direct ``simulate_intercept`` calls choose via
+            ``target_trajectory`` / ``target_track``.
     """
 
     enabled: bool = True
@@ -210,6 +218,7 @@ class InterceptorConfig:
     capture_radius_m: float = 25.0
     heading_offset_deg: float = 0.0
     heading_offset_axis: Literal["lateral", "vertical"] = "lateral"
+    guidance_source: Literal["truth", "track"] = "truth"
 
 
 @dataclass(frozen=True)

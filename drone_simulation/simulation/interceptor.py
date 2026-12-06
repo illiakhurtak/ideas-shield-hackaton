@@ -40,14 +40,16 @@ hit for any reasonable offset.
 
 Assumptions and limitations
 ---------------------------
-* **Perfect target knowledge**: guidance uses the true target state at
-  every step (ideal data link). Radar noise and the KF track are not yet
-  in the loop, so reported miss distances are best-case.
+* **Target knowledge modes.** ``target_track=None`` with the pipeline
+  default (``guidance_source="truth"``) feeds guidance the exact ground
+  truth - reported miss distances are best-case. ``guidance_source="track"``
+  feeds the Kalman track instead: causal, scan-rate states predicted
+  forward between updates, so radar noise, filter lag and coverage loss
+  all reach the miss distance (realistic mode).
 * Constant speed, point mass, no gravity, drag or thrust transients.
-  With ``target_trajectory=None`` the target is the exact ``p0 + v t``
-  ground truth; with a trajectory the true manoeuvring state is read at
-  every guidance step.
-* Single target, no sensor latency, no clutter or decoys.
+  With ``target_trajectory`` a manoeuvring true state is used directly.
+* Single target, no sensor latency beyond the scan rate, no clutter or
+  decoys.
 """
 
 from __future__ import annotations
@@ -58,6 +60,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from config import InterceptorConfig
+from estimation.kalman_filter import TrackHistory
 from models.state import Trajectory
 
 FloatArray = NDArray[np.float64]
@@ -160,6 +163,26 @@ def _offset_heading(heading: FloatArray, config: InterceptorConfig) -> FloatArra
     return heading * np.cos(angle) + perp * np.sin(angle)
 
 
+def _track_state_at(
+    track: TrackHistory,
+    t: float,
+    cue_position: FloatArray,
+    cue_velocity: FloatArray,
+) -> tuple[FloatArray, FloatArray]:
+    """Causal target state from a KF track: no future information.
+
+    Uses the last scan at or before ``t`` and predicts forward with its
+    estimated velocity (constant between scans - the CV assumption of the
+    track itself). Before the first scan (target not yet detected) the
+    launch cue is propagated instead.
+    """
+    if t <= float(track.times[0]):
+        return cue_position + cue_velocity * t, cue_velocity
+    i = min(int(np.searchsorted(track.times, t, side="right")) - 1, len(track.times) - 1)
+    state = track.states[i]
+    return state[:3] + state[3:] * (t - float(track.times[i])), state[3:].copy()
+
+
 def _initial_heading(
     target_position: FloatArray,
     target_velocity: FloatArray,
@@ -186,20 +209,24 @@ def simulate_intercept(
     target_velocity: ArrayLike,
     config: InterceptorConfig,
     target_trajectory: Trajectory | None = None,
+    target_track: TrackHistory | None = None,
 ) -> InterceptorResult:
     """Fly a pure-PN engagement against the target.
 
     Args:
         target_initial_position: Target ENU position at ``t0`` ``(3,)`` [m].
         target_velocity: Target ENU velocity ``(3,)`` [m/s] at ``t0``; used
-            for the initial lead solution and, when ``target_trajectory``
-            is ``None``, as the constant velocity throughout the flight.
+            for the initial lead solution and as the launch cue when the
+            track has not started yet.
         config: Interceptor parameters.
-        target_trajectory: Optional true target motion. When given, the
-            guidance reads the target state from it at every step, so a
-            manoeuvring (e.g. turning) target is fought with its actual
-            position and velocity; ``target_velocity`` then only seeds the
-            initial lead heading. Times are on the trajectory's own clock.
+        target_trajectory: True target motion: guidance reads the target
+            state from it at every step, so a manoeuvring target is fought
+            with its actual position and velocity. Best case.
+        target_track: KF track (radar + filter output). Guidance uses only
+            **causal** information: the last scan at or before the current
+            time, predicted forward with its estimated velocity. Radar
+            noise and filter lag therefore reach the miss distance.
+            Takes precedence over ``target_trajectory``.
 
     Returns:
         The full flight history and the engagement outcome.
@@ -225,7 +252,11 @@ def simulate_intercept(
     if config.heading_offset_axis not in ("lateral", "vertical"):
         raise ValueError(f"unknown heading_offset_axis {config.heading_offset_axis!r}")
 
-    if target_trajectory is not None:
+    if target_track is not None:
+        cue_position = np.asarray(target_initial_position, float)
+        cue_velocity = np.asarray(target_velocity, float)
+        p_t0, v_target = _track_state_at(target_track, float(config.launch_delay_s), cue_position, cue_velocity)
+    elif target_trajectory is not None:
         tgt0 = target_trajectory.interpolate(float(config.launch_delay_s))
         p_t0, v_target = tgt0[:3].copy(), tgt0[3:].copy()
     else:
@@ -245,21 +276,41 @@ def simulate_intercept(
     # than this hysteresis before the flight is declared past closest approach.
     r0 = float(np.linalg.norm(p_t0 - launch))
     hysteresis = max(1e-6, 1e-9 * r0)
-    r_min, t_min = r0, float(times[0])
+    # The running minimum starts from the first *evaluated* range (truth in
+    # track mode), which can differ from the sensed r0 by metres.
+    r_min, t_min = np.inf, float(times[0])
     n_kept = n_steps + 1
+    cue_p = np.asarray(target_initial_position, float)
+    cue_v = np.asarray(target_velocity, float)
+    # Ranges are smooth unless the evaluation reference falls back to the
+    # noisy guidance source (track given but no truth to score against).
+    smooth_ranges = not (target_track is not None and target_trajectory is None)
     p_target = p_t0.copy()
     for k in range(n_steps + 1):
-        if target_trajectory is not None:
-            tgt = target_trajectory.interpolate(float(times[k]))
-            p_target, v_t = tgt[:3], tgt[3:]
+        # What the interceptor senses: the exact truth, or the causal KF track.
+        if target_track is not None:
+            g_p, g_v = _track_state_at(target_track, float(times[k]), cue_p, cue_v)
+        elif target_trajectory is not None:
+            gs = target_trajectory.interpolate(float(times[k]))
+            g_p, g_v = gs[:3], gs[3:]
         else:
-            v_t = v_target
-        r_vec = p_target - states[k, :3]
+            g_p, g_v = p_target, v_target
+        # What the engagement is scored against: the truth when available.
+        if target_track is not None and target_trajectory is not None:
+            es = target_trajectory.interpolate(float(times[k]))
+            e_p, e_v = es[:3], es[3:]
+        else:
+            e_p, e_v = g_p, g_v
+
+        r_vec = e_p - states[k, :3]
         rng = float(np.linalg.norm(r_vec))
         ranges[k] = rng
         if rng < r_min:
             r_min, t_min = rng, float(times[k])
-        elif rng > r_min + hysteresis:
+        elif smooth_ranges and rng > r_min + hysteresis:
+            # In-flight perigee detection needs smooth ranges; scoring a
+            # track-guided flight against its own noisy source would
+            # false-trigger immediately.
             n_kept = k + 1
             break
         if rng < _LOS_EPSILON_M:
@@ -268,7 +319,9 @@ def simulate_intercept(
         if k == n_steps:
             break  # no integration step follows the last sample
 
-        omega = np.cross(r_vec, v_t - states[k, 3:]) / (rng * rng)
+        r_sensed = g_p - states[k, :3]
+        rng_sensed = max(float(np.linalg.norm(r_sensed)), _LOS_EPSILON_M)
+        omega = np.cross(r_sensed, g_v - states[k, 3:]) / (rng_sensed * rng_sensed)
         a_cmd = config.nav_constant * np.cross(omega, states[k, 3:])
         norm_a = float(np.linalg.norm(a_cmd))
         lateral[k] = min(norm_a, config.max_lateral_accel_mps2)
@@ -279,7 +332,7 @@ def simulate_intercept(
         v_next = config.speed_mps * v_next / np.linalg.norm(v_next)
         states[k + 1, :3] = states[k, :3] + 0.5 * (states[k, 3:] + v_next) * config.guidance_dt_s
         states[k + 1, 3:] = v_next
-        if target_trajectory is None:
+        if target_trajectory is None and target_track is None:
             p_target = p_target + v_target * config.guidance_dt_s
 
     return InterceptorResult(

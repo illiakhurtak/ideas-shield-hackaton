@@ -78,12 +78,23 @@ def run(config: SimulationConfig = DEFAULT_CONFIG) -> SimulationResult:
 
     interceptor = None
     if config.interceptor.enabled:
-        interceptor = simulate_intercept(
-            config.target.initial_position_m,
-            config.target.velocity_mps,
-            config.interceptor,
-            target_trajectory=truth,
-        )
+        if config.interceptor.guidance_source not in ("truth", "track"):
+            raise ValueError(f"unknown guidance_source {config.interceptor.guidance_source!r}")
+        if config.interceptor.guidance_source == "track":
+            interceptor = simulate_intercept(
+                config.target.initial_position_m,
+                config.target.velocity_mps,
+                config.interceptor,
+                target_track=track,
+                target_trajectory=truth,  # score the outcome against the real target
+            )
+        else:
+            interceptor = simulate_intercept(
+                config.target.initial_position_m,
+                config.target.velocity_mps,
+                config.interceptor,
+                target_trajectory=truth,
+            )
 
     return SimulationResult(config, truth, observations, arrays, detection_positions, track, errors, interceptor)
 

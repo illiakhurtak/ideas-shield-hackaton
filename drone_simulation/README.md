@@ -51,7 +51,7 @@ result = run(DEFAULT_CONFIG)          # truth, observations, track, errors, inte
 
 ```bash
 cd drone_simulation
-python -m pytest            # 115 tests, under 3 s
+python -m pytest            # 119 tests, under 3 s
 ```
 
 | Test file | Covers |
@@ -128,7 +128,7 @@ cfg = dataclasses.replace(DEFAULT_CONFIG,
 | `radar.noise` | 1σ precision: range 5 m, az 0.3°, el 0.3°, ṙ 0.5 m/s |
 | `radar.bias` | Systematic accuracy offsets, all 0 by default |
 | `kalman` | `mode="ekf"` or `"converted"`, `process_noise_psd=0.05` m²/s³, `initial_velocity_std_mps=50`, `measurement_noise=None` (matched to the radar) |
-| `interceptor` | `enabled=True`, `launch_position_m=(0,0,0)`, `launch_delay_s=0`, `speed_mps=150`, `initial_heading="lead"` or `"target"`, `nav_constant=4`, `max_lateral_accel_mps2=150` (≈15 g), `guidance_dt_s=0.01`, `max_flight_time_s=120`, `capture_radius_m=25`, `heading_offset_deg=0`, `heading_offset_axis="lateral"` or `"vertical"` |
+| `interceptor` | `enabled=True`, `launch_position_m=(0,0,0)`, `launch_delay_s=0`, `speed_mps=150`, `initial_heading="lead"` or `"target"`, `nav_constant=4`, `max_lateral_accel_mps2=150` (≈15 g), `guidance_dt_s=0.01`, `max_flight_time_s=120`, `capture_radius_m=25`, `heading_offset_deg=0`, `heading_offset_axis="lateral"` or `"vertical"`, `guidance_source="truth"` or `"track"` |
 | `ellipse` | centre, `semi_major_m`, `semi_minor_m`, `yaw/pitch/roll_deg`, `start_deg`, `end_deg`, `num_points` |
 | `visualization` | `output_dir`, `show`, `dpi`, `scale_bar_m` (`None` = automatic) |
 
@@ -212,14 +212,20 @@ line into the intercept point. ``"target"`` boresights the target at launch
 and PN must pull the lead itself, producing the classic PN curvature. The
 engagement ends at closest approach (range stops decreasing, perigee
 passage) or at ``max_flight_time_s``; a closest approach within
-``capture_radius_m`` counts as a hit. Guidance uses the **true** target
-state at every step (ideal data link); radar noise and the KF track are not
-in the loop, so reported miss distances are best-case. A non-zero
-``heading_offset_deg`` rotates the launch heading away from the aim
-direction, so PN bends the straight collision course into a parabola-like
-pursuit arc (bow up to ~1.3 km for a 90 deg offset in the default
-scenario) that keeps the target at varying aspect angles - useful for
-camera work along the flight.
+``capture_radius_m`` counts as a hit. By default guidance reads the
+**true** target state at every step (``guidance_source="truth"``, ideal
+data link), so reported miss distances are best-case. Setting
+``guidance_source="track"`` makes the simulation end-to-end: guidance
+consumes the radar + Kalman-track estimates instead — causal, scan-rate
+states predicted forward between updates — so radar noise and filter lag
+reach the miss distance. Measured on the default scenario this degrades
+the miss from 0.60 m to 8.3 m; on a manoeuvring target it grows to ~35 m
+and fails the 25 m capture radius — the realistic-mode headline result. A
+non-zero ``heading_offset_deg`` rotates the launch heading away from the
+aim direction, so PN bends the straight collision course into a
+parabola-like pursuit arc (bow up to ~1.3 km for a 90 deg offset in the
+default scenario) that keeps the target at varying aspect angles - useful
+for camera work along the flight.
 
 ### Assumptions and limitations
 

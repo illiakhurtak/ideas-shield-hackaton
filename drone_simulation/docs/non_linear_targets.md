@@ -141,5 +141,25 @@ very differently:
 | CV-filter-lag test | `tests/test_kalman.py::test_cv_filter_lags_on_turning_target` |
 | Turn-rate gallery presets | `config.py::TARGET_TURN_EXAMPLES` (`--examples`) |
 
-All **115 tests pass**; `python -m pytest` from `drone_simulation/`
+All **119 tests pass**; `python -m pytest` from `drone_simulation/`
 re-verifies everything in ~3 s.
+
+## Realistic mode: guidance from the radar + Kalman track
+
+By default the interceptor "cheats" — guidance reads the perfect ground
+truth, so its sub-metre misses are best-case. Set
+`interceptor.guidance_source = "track"` (then run `main.run`) to close
+the loop: guidance instead consumes the radar + Kalman-filter track,
+using only **causal** information (the last scan at or before the current
+moment, predicted forward with its estimated velocity). The engagement is
+still scored against the truth, so the numbers are honest end-to-end
+results:
+
+| Scenario | truth-guided | track-guided | capture 25 m |
+|---|---|---|---|
+| straight (default scale) | 0.60 m | 8.3 m | hit |
+| manoeuvring dog-legs | 0.63 m | **34.8 m** | **misses** |
+| 10 km slalom chase | 0.09 m | 24.0 m | barely |
+
+Track-guided flights run at full command saturation (noisy LOS rates);
+see `output/guided_by_track_demo/` for the failed-intercept scene.
