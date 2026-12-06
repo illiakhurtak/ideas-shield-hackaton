@@ -1,0 +1,257 @@
+"""Central configuration for the drone trajectory / radar simulation.
+
+Every tunable simulation parameter lives in this file. The mathematical
+modules (``geometry``, ``simulation``, ``estimation``) never hard-code
+scenario values; they receive them through the dataclasses defined here.
+
+Conventions
+-----------
+* Frame: local ENU (East-North-Up), origin arbitrary but shared by all
+  objects. X = East, Y = North, Z = Up.
+* Units: SI everywhere (metres, seconds, m/s) except angles exposed to
+  the user, which are in **degrees**.
+* Azimuth: measured from North (+Y) clockwise towards East (+X),
+  in [0, 360). A target due East has azimuth 90 deg.
+* Elevation: angle above the local horizontal (XY) plane, in [-90, 90].
+* Radial velocity: rate of change of range; positive = moving away
+  from the radar (receding), negative = approaching.
+
+To run a different scenario, either edit ``DEFAULT_CONFIG`` below or
+build a new :class:`SimulationConfig` and pass it to ``main.run``.
+Use :func:`dataclasses.replace` to override single fields.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+Vector3 = tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class TimeConfig:
+    """Simulation clock.
+
+    Attributes:
+        duration_s: Total simulated time span [s].
+        dt_s: Integration timestep of the ground-truth motion model [s].
+            Must divide ``duration_s`` (to within floating tolerance).
+    """
+
+    duration_s: float = 120.0
+    dt_s: float = 0.1
+
+
+@dataclass(frozen=True)
+class TargetConfig:
+    """Ground-truth target (constant-velocity straight line).
+
+    Attributes:
+        initial_position_m: Target position at t = 0, ENU [m].
+        velocity_mps: Constant velocity vector, ENU [m/s].
+    """
+
+    # |p0| ~= 4957 m from the radar at the origin.
+    initial_position_m: Vector3 = (3000.0, 3900.0, 600.0)
+    velocity_mps: Vector3 = (-25.0, -15.0, 1.5)
+
+
+@dataclass(frozen=True)
+class MeasurementErrorConfig:
+    """Per-channel error magnitudes for a radar measurement.
+
+    Used twice: as zero-mean noise standard deviations (precision) and as
+    constant systematic biases (accuracy).
+
+    Attributes:
+        range_m: Range error [m].
+        azimuth_deg: Azimuth error [deg].
+        elevation_deg: Elevation error [deg].
+        radial_velocity_mps: Radial-velocity error [m/s].
+    """
+
+    range_m: float = 0.0
+    azimuth_deg: float = 0.0
+    elevation_deg: float = 0.0
+    radial_velocity_mps: float = 0.0
+
+
+@dataclass(frozen=True)
+class RadarConfig:
+    """Virtual radar sensor.
+
+    Attributes:
+        position_m: Fixed radar location, ENU [m].
+        update_rate_hz: Measurement (scan) rate [Hz]. Scan instants are
+            ``t0 + k / update_rate_hz``; they need not coincide with the
+            truth timestep (truth is interpolated, exact for CV motion).
+        max_range_m: Targets beyond this slant range are never detected [m].
+        detection_probability: Probability (0..1] that an in-range target
+            produces a detection on a given scan. Values < 1 simulate
+            missed detections.
+        noise: Standard deviation of zero-mean Gaussian noise per channel
+            (measurement *precision*).
+        bias: Constant systematic offset added to every measurement
+            (measurement *accuracy*). Zero for an ideally calibrated radar.
+    """
+
+    position_m: Vector3 = (0.0, 0.0, 0.0)
+    update_rate_hz: float = 2.0
+    max_range_m: float = 10_000.0
+    detection_probability: float = 0.9
+    noise: MeasurementErrorConfig = field(
+        default_factory=lambda: MeasurementErrorConfig(
+            range_m=5.0,
+            azimuth_deg=0.3,
+            elevation_deg=0.3,
+            radial_velocity_mps=0.5,
+        )
+    )
+    bias: MeasurementErrorConfig = field(default_factory=MeasurementErrorConfig)
+
+
+@dataclass(frozen=True)
+class KalmanConfig:
+    """Tracking filter.
+
+    Attributes:
+        mode: ``"converted"`` - linear KF on radar measurements converted
+            to Cartesian position (radial velocity unused);
+            ``"ekf"`` - extended KF directly on (range, az, el, radial
+            velocity).
+        process_noise_psd: Power spectral density q of the continuous
+            white-noise acceleration model [m^2/s^3]. Larger values let the
+            filter follow manoeuvres faster at the cost of more noise.
+        initial_velocity_std_mps: 1-sigma uncertainty assigned to each
+            velocity component at track initialisation [m/s].
+        measurement_noise: Noise the filter *assumes* for the radar. ``None``
+            means "use the radar's true noise" (matched filter).
+    """
+
+    mode: Literal["converted", "ekf"] = "ekf"
+    process_noise_psd: float = 0.05
+    initial_velocity_std_mps: float = 50.0
+    measurement_noise: MeasurementErrorConfig | None = None
+
+
+@dataclass(frozen=True)
+class InterceptorConfig:
+    """Proportional-navigation interceptor engaging the target.
+
+    The interceptor is a constant-speed point mass: guidance commands
+    only lateral acceleration (pure proportional navigation, PPN), so
+    the flight is a smooth curve from launch to the intercept point.
+
+    Attributes:
+        enabled: Run the engagement as part of the pipeline.
+        launch_position_m: Launch site, ENU [m].
+        launch_delay_s: Time the interceptor waits at the launch site
+            before departing [s] (>= 0). The target state at launch is
+            evaluated at ``t0 + launch_delay_s``.
+        speed_mps: Constant flight speed [m/s] (> 0). Must exceed the
+            target speed for an intercept to be possible.
+        initial_heading: Initial velocity direction: ``"lead"`` aims at
+            the analytic lead (collision-course) intercept point of the
+            constant-velocity target, ``"target"`` boresights the target
+            at the moment of launch (PN then pulls the lead).
+        nav_constant: PN navigation constant N (> 0). Typical 3-5;
+            larger values lead harder and are more noise-sensitive.
+        max_lateral_accel_mps2: Guidance command saturation [m/s^2]
+            (> 0). 150 is about 15 g.
+        guidance_dt_s: Guidance/integration timestep [s] (> 0). Smaller
+            values resolve the endgame better.
+        max_flight_time_s: Flight time after which the engagement is
+            abandoned [s] (> 0).
+        capture_radius_m: Closest approach within which the engagement
+            counts as a hit (proximity fuze) [m] (>= 0).
+        heading_offset_deg: Launch heading offset from the aim direction
+            [deg]. 0 (default) flies straight at the aim point. Non-zero
+            values rotate the initial heading within the plane chosen by
+            ``heading_offset_axis``, so PN must bend the flight back onto
+            the collision course - a parabola-like pursuit arc that keeps
+            the target at varying aspect angles and leaves room for camera
+            manoeuvres. Negative values curve to the opposite side.
+        heading_offset_axis: Plane of the heading offset: ``"lateral"``
+            (horizontal, perpendicular to the line of sight) or
+            ``"vertical"`` (loft in the vertical plane containing the
+            line of sight).
+    """
+
+    enabled: bool = True
+    launch_position_m: Vector3 = (0.0, 0.0, 0.0)
+    launch_delay_s: float = 0.0
+    speed_mps: float = 150.0
+    initial_heading: Literal["lead", "target"] = "lead"
+    nav_constant: float = 4.0
+    max_lateral_accel_mps2: float = 150.0
+    guidance_dt_s: float = 0.01
+    max_flight_time_s: float = 120.0
+    capture_radius_m: float = 25.0
+    heading_offset_deg: float = 0.0
+    heading_offset_axis: Literal["lateral", "vertical"] = "lateral"
+
+
+@dataclass(frozen=True)
+class VisualizationConfig:
+    """Plot output.
+
+    Attributes:
+        output_dir: Directory for saved figures, relative to the
+            ``drone_simulation/`` project folder (``--output-dir`` overrides).
+        show: Open interactive matplotlib windows after saving.
+        dpi: Resolution of saved PNGs.
+        scale_bar_m: Length of the 3D distance scale bar [m]; ``None``
+            picks a round number automatically.
+    """
+
+    output_dir: str = "output"
+    show: bool = True
+    dpi: int = 150
+    scale_bar_m: float | None = None
+
+
+@dataclass(frozen=True)
+class SimulationConfig:
+    """Top-level configuration bundle.
+
+    Attributes:
+        seed: Seed for the random generator. Same seed -> identical run.
+            ``None`` gives a non-deterministic run.
+    """
+
+    seed: int | None = 42
+    time: TimeConfig = field(default_factory=TimeConfig)
+    target: TargetConfig = field(default_factory=TargetConfig)
+    radar: RadarConfig = field(default_factory=RadarConfig)
+    kalman: KalmanConfig = field(default_factory=KalmanConfig)
+    interceptor: InterceptorConfig = field(default_factory=InterceptorConfig)
+    visualization: VisualizationConfig = field(default_factory=VisualizationConfig)
+
+
+DEFAULT_CONFIG = SimulationConfig()
+
+# Tail-chase scenario: the interceptor launches from a ground site astern
+# of the target (behind it, along its own direction of travel) with a
+# heading offset, so it overtakes the target from behind instead of meeting
+# it head-on. Low closure rate (150 - 29 = 121 m/s along the track) keeps
+# the target in view for a long, slow chase - more room for camera
+# manoeuvres than the head-on meeting at the radar.
+CHASE_CONFIG = SimulationConfig(
+    interceptor=InterceptorConfig(
+        launch_position_m=(5000.0, 5200.0, 0.0),
+        heading_offset_deg=25.0,
+    )
+)
+
+# Ground launch sites for the tail-chase start-location study (``--sites``).
+# All astern of the target's initial position, at increasing distance and
+# lateral offset - from a short easy chase to long and oblique quartering
+# engagements.
+CHASE_START_SITES: dict[str, Vector3] = {
+    "stern_close": (4030.0, 4520.0, 0.0),     # 1.2 km astern, on the track
+    "stern_far": (6010.0, 5710.0, 0.0),       # 3.5 km astern, on the track
+    "rear_left": (3520.0, 5960.0, 0.0),       # 1.5 km astern + 1.5 km left of it
+    "rear_right": (5750.0, 3210.0, 0.0),      # 2.0 km astern + 2.0 km right of it
+    "rear_deep_left": (3860.0, 7340.0, 0.0),  # 2.5 km astern + 2.5 km left
+}
