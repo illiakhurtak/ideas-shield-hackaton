@@ -100,7 +100,9 @@ closure rate keeps the target in view for a long, slow chase.
 
 For an **A-to-B transit** target (non-linear path, no closed loops),
 describe the manoeuvre schedule on `target.turn_segments` — each pair is
-`(duration_s, turn_rate_deg_s)`, straight after the last pair:
+`(duration_s, turn_rate_deg_s)`, straight after the last pair. Launch the
+interceptor from a ground site astern with a launch delay to get a
+**tail chase** that overtakes the target along its route:
 
 ```python
 cfg = dataclasses.replace(DEFAULT_CONFIG,
@@ -108,7 +110,13 @@ cfg = dataclasses.replace(DEFAULT_CONFIG,
     target=dataclasses.replace(DEFAULT_CONFIG.target,
         initial_position_m=(6000.0, 3000.0, 500.0),      # A
         velocity_mps=(-36.0, -21.0, 1.2),                # 150 km/h towards B
-        turn_segments=((150, 0), (30, 2), (120, 0), (25, -3), (275, 0))))
+        turn_segments=((150, 0), (30, 2), (120, 0), (25, -3), (275, 0))),
+    interceptor=dataclasses.replace(DEFAULT_CONFIG.interceptor,
+        launch_position_m=(7727.0, 4008.0, 0.0),         # ground, astern of A
+        heading_offset_deg=25.0,
+        launch_delay_s=120.0))                           # fires mid-transit,
+                                                         # catches the target
+                                                         # after its dog-leg
 ```
 
 | Section | Key parameters (default) |
