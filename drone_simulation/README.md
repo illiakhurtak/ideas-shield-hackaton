@@ -51,7 +51,7 @@ result = run(DEFAULT_CONFIG)          # truth, observations, track, errors, inte
 
 ```bash
 cd drone_simulation
-python -m pytest            # 110 tests, under 3 s
+python -m pytest            # 115 tests, under 3 s
 ```
 
 | Test file | Covers |
@@ -98,11 +98,24 @@ heading offset, so it overtakes the target from behind (final approach
 aligned with the target motion) instead of meeting it head-on. The low
 closure rate keeps the target in view for a long, slow chase.
 
+For an **A-to-B transit** target (non-linear path, no closed loops),
+describe the manoeuvre schedule on `target.turn_segments` — each pair is
+`(duration_s, turn_rate_deg_s)`, straight after the last pair:
+
+```python
+cfg = dataclasses.replace(DEFAULT_CONFIG,
+    time=dataclasses.replace(DEFAULT_CONFIG.time, duration_s=600.0),
+    target=dataclasses.replace(DEFAULT_CONFIG.target,
+        initial_position_m=(6000.0, 3000.0, 500.0),      # A
+        velocity_mps=(-36.0, -21.0, 1.2),                # 150 km/h towards B
+        turn_segments=((150, 0), (30, 2), (120, 0), (25, -3), (275, 0))))
+```
+
 | Section | Key parameters (default) |
 |---|---|
 | `seed` | `42`. The same seed reproduces the run exactly; `None` gives a random run |
 | `time` | `duration_s=120`, `dt_s=0.1` |
-| `target` | `initial_position_m=(3000, 3900, 600)` (about 4957 m range), `velocity_mps=(-25, -15, 1.5)`, `turn_rate_deg_s=0` (non-zero = coordinated turn, circle radius `speed/rate`) |
+| `target` | `initial_position_m=(3000, 3900, 600)` (about 4957 m range), `velocity_mps=(-25, -15, 1.5)`, `turn_rate_deg_s=0`, `turn_segments=()` (A-to-B manoeuvre schedule; non-empty overrides `turn_rate_deg_s`) |
 | `radar` | `position_m=(0,0,0)`, `update_rate_hz=2`, `max_range_m=10000`, `detection_probability=0.9` |
 | `radar.noise` | 1σ precision: range 5 m, az 0.3°, el 0.3°, ṙ 0.5 m/s |
 | `radar.bias` | Systematic accuracy offsets, all 0 by default |
@@ -148,11 +161,12 @@ heading-offset arcs, chase geometry, view angle) lives in
 [`docs/pursuit_trajectories.md`](docs/pursuit_trajectories.md).
 
 **Target.** A discrete constant-velocity model `x[k+1] = F(dt)·x[k]` with no
-process noise, which gives an exact straight line. Setting
-`turn_rate_deg_s` > 0 instead rotates the horizontal velocity by the turn
-rate every step (coordinated turn): constant speed and vertical rate on a
-circle of radius `speed / turn_rate` — the classic hard case that makes
-the constant-velocity filter lag.
+process noise, which gives an exact straight line. Two manoeuvre options:
+`turn_rate_deg_s` > 0 rotates the horizontal velocity continuously
+(coordinated turn on a circle of radius `speed / turn_rate`), while
+`turn_segments` = `((duration_s, turn_rate_deg_s), ...)` flies a schedule
+of straight stretches and arcs from A to B — a realistic transit with
+S-turns or dog-legs that makes forward progress and never closes a loop.
 
 **Radar.** A stationary radar scans at `t0 + k/f`. Ground truth at each scan
 time is interpolated from the trajectory, which is exact for constant-velocity

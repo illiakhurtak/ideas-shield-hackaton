@@ -261,6 +261,25 @@ def test_trajectory_guidance_matches_analytic_on_straight_target():
     assert via_traj.intercept_time == pytest.approx(analytic.intercept_time, abs=0.05)
 
 
+def test_transit_pipeline_hits_manoeuvring_target():
+    """Full radar+KF+interceptor pipeline against a 150 km/h dog-leg A-to-B transit."""
+    import main
+
+    cfg = dataclasses.replace(
+        DEFAULT_CONFIG,
+        time=dataclasses.replace(DEFAULT_CONFIG.time, duration_s=600.0),
+        target=dataclasses.replace(
+            DEFAULT_CONFIG.target,
+            initial_position_m=(6000.0, 3000.0, 500.0),
+            velocity_mps=(-36.0, -21.0, 1.2),
+            turn_segments=((150.0, 0.0), (30.0, 2.0), (120.0, 0.0), (25.0, -3.0), (275.0, 0.0)),
+        ),
+    )
+    result = main.run(cfg)
+    assert result.interceptor is not None
+    assert result.interceptor.intercept
+
+
 def test_chase_start_sites_all_hit_from_ground():
     """Every named launch site is ground level, astern, and still intercepts."""
     assert len(CHASE_START_SITES) == 5

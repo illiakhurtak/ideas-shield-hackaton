@@ -93,18 +93,91 @@ def simulate_coordinated_turn(
     return Trajectory(times=times, states=states)
 
 
+def simulate_turn_schedule(
+    initial_position: ArrayLike,
+    velocity: ArrayLike,
+    duration_s: float,
+    dt_s: float,
+    segments: tuple[tuple[float, float], ...],
+    start_time_s: float = 0.0,
+) -> Trajectory:
+    """Propagate a target following a manoeuvre schedule from A to B.
+
+    The schedule is a sequence of ``(duration_s, turn_rate_deg_s)``
+    segments executed in order; within each segment the motion is a
+    coordinated turn (or straight for rate 0), and after the last segment
+    the target flies straight for the remainder of the span. Speed and
+    vertical rate are preserved throughout, so the path always makes
+    forward progress — a chain of straight stretches and arcs, without
+    closed loops unless a segment deliberately turns a full circle.
+
+    Args:
+        initial_position: ENU position at ``start_time_s`` ``(3,)`` [m].
+        velocity: Initial ENU velocity ``(3,)`` [m/s].
+        duration_s: Simulated span [s] (> 0).
+        dt_s: Timestep [s] (> 0).
+        segments: ``(duration_s, turn_rate_deg_s)`` pairs in order; each
+            duration must be positive and each rate finite.
+        start_time_s: Time of the first sample [s].
+
+    Returns:
+        Trajectory with ``floor(duration/dt) + 1`` samples, including t0.
+    """
+    if dt_s <= 0 or duration_s <= 0:
+        raise ValueError("duration_s and dt_s must be positive")
+    for seg_duration, seg_rate in segments:
+        if seg_duration <= 0:
+            raise ValueError("segment durations must be positive")
+        if not np.isfinite(seg_rate):
+            raise ValueError("segment turn rates must be finite")
+    n_steps = int(np.floor(duration_s / dt_s + 1e-9))
+    times = start_time_s + dt_s * np.arange(n_steps + 1)
+
+    # Per-step turn rate [deg/s] from the segment schedule.
+    rates_deg = np.zeros(n_steps)
+    elapsed = 0.0
+    for seg_duration, seg_rate in segments:
+        k0 = int(round(elapsed / dt_s))
+        k1 = int(round((elapsed + seg_duration) / dt_s))
+        rates_deg[k0:min(k1, n_steps)] = seg_rate
+        elapsed += seg_duration
+        if elapsed >= duration_s:
+            break
+
+    states = np.empty((n_steps + 1, 6))
+    states[0] = np.concatenate([np.asarray(initial_position, float), np.asarray(velocity, float)])
+    for k in range(n_steps):
+        omega = np.radians(rates_deg[k]) * dt_s
+        c, s = np.cos(omega), np.sin(omega)
+        vx, vy = states[k, 3], states[k, 4]
+        states[k + 1, :3] = states[k, :3] + states[k, 3:] * dt_s
+        states[k + 1, 3] = c * vx - s * vy
+        states[k + 1, 4] = s * vx + c * vy
+        states[k + 1, 5] = states[k, 5]
+    return Trajectory(times=times, states=states)
+
+
 def simulate_target(target: TargetConfig, time: TimeConfig) -> Trajectory:
     """Run the configured target motion from configuration objects.
 
+    Non-empty ``turn_segments`` take precedence; otherwise
     ``turn_rate_deg_s == 0`` dispatches to the exact constant-velocity
-    model; otherwise the coordinated-turn model is used.
+    model and a non-zero rate to the coordinated-turn model.
     """
-    if target.turn_rate_deg_s == 0.0:
-        return simulate_constant_velocity(target.initial_position_m, target.velocity_mps, time.duration_s, time.dt_s)
-    return simulate_coordinated_turn(
-        target.initial_position_m,
-        target.velocity_mps,
-        time.duration_s,
-        time.dt_s,
-        target.turn_rate_deg_s,
-    )
+    if target.turn_segments:
+        return simulate_turn_schedule(
+            target.initial_position_m,
+            target.velocity_mps,
+            time.duration_s,
+            time.dt_s,
+            target.turn_segments,
+        )
+    if target.turn_rate_deg_s != 0.0:
+        return simulate_coordinated_turn(
+            target.initial_position_m,
+            target.velocity_mps,
+            time.duration_s,
+            time.dt_s,
+            target.turn_rate_deg_s,
+        )
+    return simulate_constant_velocity(target.initial_position_m, target.velocity_mps, time.duration_s, time.dt_s)

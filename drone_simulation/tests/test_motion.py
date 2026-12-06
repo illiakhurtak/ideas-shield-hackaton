@@ -7,7 +7,12 @@ import pytest
 
 from config import DEFAULT_CONFIG, TargetConfig, TimeConfig
 from models.state import TargetState, cv_transition_matrix
-from simulation.target_motion import simulate_constant_velocity, simulate_coordinated_turn, simulate_target
+from simulation.target_motion import (
+    simulate_constant_velocity,
+    simulate_coordinated_turn,
+    simulate_target,
+    simulate_turn_schedule,
+)
 
 
 def test_turn_preserves_speed_and_vertical_rate():
@@ -41,6 +46,44 @@ def test_positive_rate_turns_left():
 
 def test_zero_turn_rate_dispatches_to_cv_model():
     tgt = dataclasses.replace(DEFAULT_CONFIG.target, turn_rate_deg_s=0.0)
+    a = simulate_target(tgt, DEFAULT_CONFIG.time)
+    b = simulate_constant_velocity(tgt.initial_position_m, tgt.velocity_mps, DEFAULT_CONFIG.time.duration_s, DEFAULT_CONFIG.time.dt_s)
+    np.testing.assert_array_equal(a.states, b.states)
+
+
+def test_turn_schedule_transits_without_loops():
+    """An S-curve schedule makes monotone progress from A to B — no closed loops."""
+    v = (-36.0, -21.0, 1.2)
+    segs = ((150.0, 0.0), (30.0, 2.0), (120.0, 0.0), (25.0, -3.0), (275.0, 0.0))
+    truth = simulate_turn_schedule([6000.0, 3000.0, 500.0], v, 600.0, 0.1, segs)
+    A, B = truth.positions[0, :2], truth.positions[-1, :2]
+    chord = np.linalg.norm(B - A)
+    proj = (truth.positions[:, :2] - A) @ ((B - A) / chord)
+    assert np.all(np.diff(proj) > -1e-6)  # never moves backwards along the A->B chord
+    path = np.linalg.norm(np.diff(truth.positions[:, :2], axis=0), axis=1).sum()
+    assert chord / path > 0.8  # mostly forward, no coiling
+    np.testing.assert_allclose(np.linalg.norm(truth.velocities, axis=1), np.linalg.norm(v), atol=1e-12)
+
+
+def test_turn_schedule_respects_segment_durations():
+    """Heading changes exactly rate*duration per segment and holds straight afterwards."""
+    truth = simulate_turn_schedule([0.0, 0.0, 0.0], [50.0, 0.0, 0.0], 100.0, 0.1, ((50.0, 2.0),))
+    v_end = truth.velocities[-1]
+    np.testing.assert_allclose(v_end, truth.velocities[int(60 / 0.1)], atol=1e-9)  # straight after schedule
+    ang0 = np.arctan2(0.0, 50.0)
+    assert np.degrees(np.arctan2(v_end[1], v_end[0]) - ang0) == pytest.approx(100.0, abs=0.5)
+    assert abs(np.linalg.norm(v_end) - 50.0) < 1e-9
+
+
+def test_turn_schedule_validation():
+    with pytest.raises(ValueError):
+        simulate_turn_schedule([0.0, 0.0, 0.0], [50.0, 0.0, 0.0], 10.0, 0.1, ((0.0, 2.0),))
+    with pytest.raises(ValueError):
+        simulate_turn_schedule([0.0, 0.0, 0.0], [50.0, 0.0, 0.0], 10.0, 0.1, ((10.0, float("nan")),))
+
+
+def test_empty_schedule_matches_cv_model():
+    tgt = dataclasses.replace(DEFAULT_CONFIG.target, turn_segments=())
     a = simulate_target(tgt, DEFAULT_CONFIG.time)
     b = simulate_constant_velocity(tgt.initial_position_m, tgt.velocity_mps, DEFAULT_CONFIG.time.duration_s, DEFAULT_CONFIG.time.dt_s)
     np.testing.assert_array_equal(a.states, b.states)

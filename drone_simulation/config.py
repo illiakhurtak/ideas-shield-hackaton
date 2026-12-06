@@ -59,12 +59,22 @@ class TargetConfig:
             radius ``speed / turn_rate`` at constant speed and altitude
             rate. This is the classic hard case for a constant-velocity
             tracking filter.
+        turn_segments: Optional manoeuvre schedule overriding
+            ``turn_rate_deg_s``: ``(duration_s, turn_rate_deg_s)`` pairs
+            executed in order from t0; after the last segment the target
+            flies straight for the rest of the simulated span. An empty
+            tuple means "use ``turn_rate_deg_s``". Each segment preserves
+            speed and vertical rate, so the path is a chain of straight
+            stretches and circular arcs — an A-to-B transit with S-turns
+            or dog-legs that makes forward progress and never closes a
+            loop unless a schedule deliberately turns a full circle.
     """
 
     # |p0| ~= 4957 m from the radar at the origin.
     initial_position_m: Vector3 = (3000.0, 3900.0, 600.0)
     velocity_mps: Vector3 = (-25.0, -15.0, 1.5)
     turn_rate_deg_s: float = 0.0
+    turn_segments: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass(frozen=True)
