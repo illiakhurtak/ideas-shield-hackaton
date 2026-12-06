@@ -265,3 +265,15 @@ CHASE_START_SITES: dict[str, Vector3] = {
     "rear_right": (5750.0, 3210.0, 0.0),      # 2.0 km astern + 2.0 km right of it
     "rear_deep_left": (3860.0, 7340.0, 0.0),  # 2.5 km astern + 2.5 km left
 }
+
+# Turn rates for the target-trajectory example gallery (``--examples``):
+# a straight line plus coordinated turns of increasing severity. The turn
+# radius is speed / rate, so the arcs tighten from ~830 m (2 deg/s) to
+# ~185 m (9 deg/s) for the default 29.2 m/s target.
+TARGET_TURN_EXAMPLES: dict[str, float] = {
+    "straight": 0.0,
+    "turn_2": 2.0,
+    "turn_4": 4.0,
+    "turn_6": 6.0,
+    "turn_9": 9.0,
+}

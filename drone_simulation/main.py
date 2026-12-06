@@ -8,6 +8,7 @@ Usage (from any directory)::
     python drone_simulation/main.py --no-show --offset 35 --sweep   # curved pursuit + sweep figure
     python drone_simulation/main.py --no-show --chase --sweep       # tail-chase scenario
     python drone_simulation/main.py --no-show --sites               # one scene per chase launch site
+    python drone_simulation/main.py --no-show --examples            # one scene per target trajectory example
 """
 
 from __future__ import annotations
@@ -24,7 +25,13 @@ PROJECT_DIR = Path(__file__).resolve().parent
 if str(PROJECT_DIR) not in sys.path:
     sys.path.insert(0, str(PROJECT_DIR))
 
-from config import CHASE_CONFIG, CHASE_START_SITES, DEFAULT_CONFIG, SimulationConfig  # noqa: E402
+from config import (
+    CHASE_CONFIG,
+    CHASE_START_SITES,
+    DEFAULT_CONFIG,
+    SimulationConfig,
+    TARGET_TURN_EXAMPLES,
+)  # noqa: E402
 from estimation.evaluation import EstimationErrors, compute_estimation_errors  # noqa: E402
 from estimation.kalman_filter import RadarTracker, TrackHistory  # noqa: E402
 from geometry.coordinates import radar_to_cartesian  # noqa: E402
@@ -112,6 +119,50 @@ def save_launch_site_scenes(config: SimulationConfig, output_dir: Path, dpi: int
         fig.savefig(path, dpi=dpi)
         paths.append(path)
         print(f"{name:14s} {site} -> {outcome}, peak |a| {res.peak_lateral_accel_mps2:.1f} m/s^2")
+    return paths
+
+
+def save_target_examples(config: SimulationConfig, output_dir: Path, dpi: int) -> list[Path]:
+    """Render one 3D scene per example target trajectory (``--examples``).
+
+    Each example flies the configured target with a fixed turn rate from
+    :data:`TARGET_TURN_EXAMPLES` (straight plus coordinated turns) through
+    the full radar -> KF -> interceptor pipeline, and annotates the scene
+    with the tracker RMSE and the engagement outcome.
+    """
+    from visualization.plot_3d import plot_scene_3d
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name, rate in TARGET_TURN_EXAMPLES.items():
+        example_cfg = dataclasses.replace(config, target=dataclasses.replace(config.target, turn_rate_deg_s=rate))
+        result = run(example_cfg)
+        pos_rmse, _ = result.errors.rmse(after_s=result.errors.times[0] + 10.0)
+        ic = result.interceptor
+        if rate:
+            radius = np.linalg.norm(np.asarray(config.target.velocity_mps[:2])) / np.radians(rate)
+            turn = f"turn {rate:g} deg/s (radius ~{radius:.0f} m)"
+        else:
+            turn = "straight line"
+        eng = (
+            f"hit t = {ic.intercept_time:.1f} s, miss {ic.miss_distance_m:.2f} m"
+            if ic is not None and ic.intercept
+            else "no intercept"
+        )
+        title = f"Target trajectory: {turn} | KF RMSE {pos_rmse:.1f} m | {eng}"
+        fig = plot_scene_3d(
+            result.config.radar.position_m,
+            result.truth.positions,
+            result.detection_positions,
+            result.track.positions,
+            interceptor=result.interceptor,
+            scale_bar_m=config.visualization.scale_bar_m,
+            title=title,
+        )
+        path = output_dir / f"trajectory_{name}.png"
+        fig.savefig(path, dpi=dpi)
+        paths.append(path)
+        print(f"{name:9s} {rate:4.1f} deg/s -> KF RMSE {pos_rmse:6.1f} m | {eng}")
     return paths
 
 
@@ -204,6 +255,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="tail-chase scenario: interceptor launches astern of the target")
     parser.add_argument("--sites", action="store_true",
                         help="render one 3D scene per named chase launch site (CHASE_START_SITES) instead of the full pipeline")
+    parser.add_argument("--examples", action="store_true",
+                        help="render one 3D scene per example target trajectory (TARGET_TURN_EXAMPLES) instead of the full pipeline")
     parser.add_argument("--sweep", action="store_true",
                         help="also save pursuit_sweep.png comparing heading offsets")
     args = parser.parse_args(argv)
@@ -241,6 +294,11 @@ def main(argv: list[str] | None = None) -> int:
             overrides["heading_offset_axis"] = args.offset_axis
         site_cfg = dataclasses.replace(cfg, interceptor=dataclasses.replace(CHASE_CONFIG.interceptor, **overrides))
         for p in save_launch_site_scenes(site_cfg, out, cfg.visualization.dpi):
+            print(f"saved {p}")
+        return 0
+
+    if args.examples:
+        for p in save_target_examples(cfg, out, cfg.visualization.dpi):
             print(f"saved {p}")
         return 0
 

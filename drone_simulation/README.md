@@ -25,6 +25,7 @@ python drone_simulation/main.py --seed 7 --filter converted --output-dir /tmp/ru
 python drone_simulation/main.py --no-show --offset 35 --sweep   # curved pursuit arc + sweep figure
 python drone_simulation/main.py --no-show --chase --sweep       # tail-chase scenario
 python drone_simulation/main.py --no-show --sites               # one scene per chase launch site
+python drone_simulation/main.py --no-show --examples            # one scene per target trajectory example
 ```
 
 Figures are written to `drone_simulation/output/` by default:
@@ -35,6 +36,7 @@ Figures are written to `drone_simulation/output/` by default:
 | `metrics.png` | Position, velocity, radar range, radial velocity, position error, velocity error, and (when the interceptor is enabled) interceptor-target range and commanded lateral acceleration versus time |
 | `pursuit_sweep.png` | With `--sweep`: pursuit arcs for several heading offsets in 3D, and the nose-camera view angle to the target versus time |
 | `launch_site_<name>.png` | With `--sites`: one 3D scene per named ground launch site from `CHASE_START_SITES` |
+| `trajectory_<name>.png` | With `--examples`: one 3D scene per target-trajectory example from `TARGET_TURN_EXAMPLES` (straight + coordinated turns of increasing rate) |
 
 To use the pipeline from Python:
 
