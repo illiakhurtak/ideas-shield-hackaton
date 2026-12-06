@@ -166,7 +166,10 @@ drone_simulation/
 A full mathematical walkthrough of the interceptor guidance and the
 pursuit-trajectory construction (LOS kinematics, PPN law, lead solution,
 heading-offset arcs, chase geometry, view angle) lives in
-[`docs/pursuit_trajectories.md`](docs/pursuit_trajectories.md).
+[`docs/pursuit_trajectories.md`](docs/pursuit_trajectories.md). For
+**manoeuvring (non-linear) targets** — constant turns and A-to-B
+schedules, with the demo gallery and measured tracker-lag results — see
+[`docs/non_linear_targets.md`](docs/non_linear_targets.md).
 
 **Target.** A discrete constant-velocity model `x[k+1] = F(dt)·x[k]` with no
 process noise, which gives an exact straight line. Two manoeuvre options:
