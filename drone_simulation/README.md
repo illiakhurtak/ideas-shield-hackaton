@@ -4,7 +4,7 @@ A small, modular Python environment for studying drone kinematics, radar
 measurements, Kalman-filter tracking, 3D elliptical geometry, and
 proportional-navigation interception, all in a local **ENU** frame.
 
-![3D scene](output/scene_3d.png)
+![Tail-chase 3D scene](output/chase_demo/scene_3d.png)
 
 ## Installation
 
