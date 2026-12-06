@@ -222,7 +222,7 @@ def save_plots(
         result.config.radar.position_m,
         result.truth.positions,
         result.detection_positions,
-        result.track.positions,
+        result.track.positions[result.track.updated],  # skip coast-only samples: their dead-reckoning drift would stretch the view
         interceptor=result.interceptor,
         scale_bar_m=scale_bar_m,
     )
